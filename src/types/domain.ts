@@ -27,7 +27,16 @@ export interface OrderRequirement {
   materialCostTotalTry: number;
   /** Tek parça başına net tezgah saati (hazırlık + normal fire dahil) */
   hoursPerUnit: number;
-  subcontractingAllowed: boolean;
+  subcontractingAllowed: boolean | null;
+  revision?: string;
+  sampleRule?: string;
+  custom?: boolean;
+  product?: string;
+  advance?: string;
+  confidentiality?: string;
+  analysisMode?: string;
+  evidence?: Record<string, { quote: string; model?: boolean }>;
+  technicalApprovals?: string[];
   drawingReleaseRule: string;
   toleranceSpec: string;
   penaltyRatePerDay: number; // örn. 0.001 = binde 1
@@ -62,6 +71,9 @@ export interface WorkshopPartner {
   capacityValidUntil: string;
   /** Onaylı numune ve kalite durumu */
   sampleApproved: boolean;
+  localProfile?: boolean;
+  sampleRevision?: string;
+  capacityExpiry?: string;
   sampleNote: string;
   onTimeDeliveryRate: string; // Örn: "11/12 lot zamanında (Son 6 ay)"
   unitProcessingCostTry: number;
@@ -129,6 +141,9 @@ export interface PlanComparisonResult {
 export interface DecisionReport {
   status: DecisionStatus;
   headline: string;
+  plan: PlanComparisonResult;
+  pending: string[];
+  operationallyReady: boolean;
   reasons: string[];
   negotiationSuggestions: string[];
   soloPlan: PlanComparisonResult;

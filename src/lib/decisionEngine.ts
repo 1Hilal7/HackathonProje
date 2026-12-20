@@ -53,59 +53,22 @@ function simulateCashTimeline(params: {
   // Avanssız durumda tepe nakit açığı (tahsilat gelene kadar tüm doğrudan giderler)
   const peakCashNeedNoAdvanceTry = totalDirectCost;
 
-  // Gün 0: Avans girişi ve hammadde çıkışı
-  const day0Balance = advanceAmountTry - materialCostTry;
-  // Gün 30: A'nın normal işleme, enerji ve işçilik ödemesi
-  const day30Balance = day0Balance - baseProcessingCostTry;
-  // Gün 60: Teslimat / fason & koordinasyon gideri çıkışı
-  const day60Balance = day30Balance - incrementalAndCoordCostTry;
-
-  const timeline: CashTimelinePoint[] = [
-    {
-      day: 0,
-      label: "Gün 0 (Avans & Hammadde)",
-      cashDeltaTry: day0Balance,
-      cumulativeBalanceTry: day0Balance,
-      limitTry: -cashLimitTry,
-    },
-    {
-      day: 30,
-      label: "Gün 30 (Ana İşleme)",
-      cashDeltaTry: -baseProcessingCostTry,
-      cumulativeBalanceTry: day30Balance,
-      limitTry: -cashLimitTry,
-    },
-    {
-      day: 60,
-      label: "Gün 60 (Teslim & Fason)",
-      cashDeltaTry: -incrementalAndCoordCostTry,
-      cumulativeBalanceTry: day60Balance,
-      limitTry: -cashLimitTry,
-    },
-  ];
-
-  // Tahsilat 90. günden sonraya sarkıyorsa Gün 90'da bakiye hâlâ açıktadır (ek 30 gün faiz işler)
-  if (collectionDay > 90) {
-    timeline.push({
-      day: 90,
-      label: "Gün 90 (Tahsilat Gecikmesi)",
-      cashDeltaTry: 0,
-      cumulativeBalanceTry: day60Balance,
-      limitTry: -cashLimitTry,
-    });
+  // İşleme ödemesi üretimin ortasında, son giderler tahsilattan önce.
+  const processingDay = Math.floor(deliveryDays / 2);
+  let balance = 0;
+  const timeline: CashTimelinePoint[] = [];
+  function record(day: number, event: string, delta: number) {
+    balance += delta;
+    timeline.push({ day, label: `Gün ${day} (${event})`, cashDeltaTry: delta,
+      cumulativeBalanceTry: balance, limitTry: -cashLimitTry });
   }
-
-  const finalBalance = day60Balance + remainingCollection;
-  timeline.push({
-    day: collectionDay,
-    label: `Gün ${collectionDay} (Bakiye Tahsilatı)`,
-    cashDeltaTry: remainingCollection,
-    cumulativeBalanceTry: finalBalance,
-    limitTry: -cashLimitTry,
-  });
+  record(0, "Avans ve malzeme", advanceAmountTry - materialCostTry);
+  record(processingDay, "İşleme", -baseProcessingCostTry);
+  record(deliveryDays, "Teslim ve kalan giderler", -incrementalAndCoordCostTry);
+  record(collectionDay, "Bakiye tahsilatı", remainingCollection);
 
   // Tepe nakit ihtiyacı (en düşük kümülatif bakiye üzerinden pozitif açık tutarı)
-  const minBalance = Math.min(day0Balance, day30Balance, day60Balance, 0);
+  const minBalance = Math.min(0, ...timeline.map(point => point.cumulativeBalanceTry));
   const peakCashNeedWithAdvanceTry = Math.abs(minBalance);
 
   // Varsayımsal basit yıllık faiz (360 gün esası: her 30 günlük açık için annualRate / 12)
@@ -140,12 +103,50 @@ function simulateCashTimeline(params: {
 /**
  * Tek başına (ek vardiya) vs Onaylı Fason (ortak üretim) senaryolarını kıyaslar.
  */
+export const demoTime = Date.parse("2026-12-20T10:00:00+03:00");
+
+export function validHours(workshop: WorkshopPartner, now: number) {
+  const expiry = Date.parse(workshop.capacityExpiry ?? "");
+  return expiry > (workshop.localProfile ? Date.now() : now) && !/doldu/iu.test(workshop.capacityValidUntil) ? workshop.confirmedAvailableHours : 0;
+}
+
+function qualityIssue(order: OrderRequirement, workshop: WorkshopPartner) {
+  if (workshop.localProfile && !workshop.sampleRevision) return "Numune revizyonunu doğrulayın.";
+  if (!workshop.sampleApproved) return "Numune onayı yok.";
+  if (order.revision && workshop.sampleRevision !== order.revision)
+    return "Revizyon uyuşmuyor. Numuneyi yeniden doğrulayın.";
+  if ((order.custom || workshop.localProfile) && !order.technicalApprovals?.includes(workshop.id))
+    return "Teknik uygunluk ve numune teyidi gerekiyor.";
+  return "";
+}
+
 export function evaluateOrderDecision(
   order: OrderRequirement,
   lead: WorkshopPartner,
   selectedPartner: WorkshopPartner | null,
-  input: StressScenarioInput
+  input: StressScenarioInput,
+  now = order.custom ? Date.now() : demoTime
 ): DecisionReport {
+  if (selectedPartner?.id !== input.selectedPartnerId) selectedPartner = null;
+  const positive = [order.quantity, order.hoursPerUnit, order.unitPriceTry, order.deliveryDays,
+    order.totalRevenueTry, order.materialCostTotalTry, lead.cashLimitTry, lead.internalProcessingCostTry,
+    selectedPartner?.unitProcessingCostTry ?? 1, lead.extraShiftProcessingCostTry ?? 1];
+  const integers = [order.quantity, order.deliveryDays, order.paymentAfterAcceptanceDays,
+    input.collectionDelayDays, input.deliveryDelayDays, input.subcontractorUnits];
+  const nonnegative = [order.paymentAfterAcceptanceDays, order.penaltyRatePerDay,
+    lead.confirmedAvailableHours, lead.coordinationLogisticsCostTry,
+    selectedPartner?.confirmedAvailableHours ?? 0, selectedPartner?.coordinationLogisticsCostTry ?? 0,
+    ...Object.values(input).filter((v): v is number => typeof v === "number")];
+  if (positive.some(v => !Number.isFinite(v) || v <= 0) ||
+      nonnegative.some(v => !Number.isFinite(v) || v < 0) ||
+      integers.some(v => !Number.isSafeInteger(v)) || input.advancePercent > 100 ||
+      order.penaltyRatePerDay > 1 || input.subcontractorUnits > order.quantity ||
+      Math.abs(order.unitPriceTry * order.quantity - order.totalRevenueTry) > 0.005)
+    throw new RangeError("Sipariş miktarını, fiyatı, toplamı ve senaryo girdilerini kontrol edin.");
+  const available = validHours(lead, now);
+  const partnerHours = selectedPartner ? validHours(selectedPartner, now) : 0;
+  const leadIssue = qualityIssue(order, lead);
+  const partnerIssue = selectedPartner ? qualityIssue(order, selectedPartner) : "";
   const totalRequiredHours = order.quantity * order.hoursPerUnit;
   const materialWithShock = Math.round(
     order.materialCostTotalTry * (1 + input.materialCostShockPercent / 100)
@@ -158,7 +159,7 @@ export function evaluateOrderDecision(
   // 1. TEK BAŞINA PLAN (A kendi kapasitesi + kalanı ek vardiya)
   const leadBaseUnits = Math.min(
     order.quantity,
-    Math.floor(lead.confirmedAvailableHours / order.hoursPerUnit)
+    Math.floor(available / order.hoursPerUnit)
   );
   const soloExtraUnits = Math.max(0, order.quantity - leadBaseUnits);
   const soloBaseCost = leadBaseUnits * lead.internalProcessingCostTry;
@@ -186,11 +187,11 @@ export function evaluateOrderDecision(
 
   const soloPlan: PlanComparisonResult = {
     mode: "solo_extra_shift",
-    feasibleCapacity: soloExtraUnits === 0,
-    capacityReason:
+    feasibleCapacity: !leadIssue && soloExtraUnits === 0,
+    capacityReason: leadIssue || (
       soloExtraUnits === 0
         ? "Ana üretici tüm işi normal vardiyada çıkarabiliyor."
-        : `Ana üreticinin ${lead.confirmedAvailableHours} saati yetmiyor; ${soloExtraUnits} adet için ek vardiya/operatör gerekli.`,
+        : `Ana üreticide ${available} saat geçerli kapasite var. ${soloExtraUnits} adet için ek vardiya teyitsiz.`),
     revenueTry: order.totalRevenueTry,
     materialCostTry: materialWithShock,
     baseProcessingCostTry: soloBaseCost,
@@ -222,35 +223,24 @@ export function evaluateOrderDecision(
   const leadNeededHours = leadUnits * order.hoursPerUnit;
   const partnerNeededHours = partnerUnits * order.hoursPerUnit;
 
-  const sharedCapacityOk =
-    Boolean(selectedPartner) &&
-    order.subcontractingAllowed &&
-    Boolean(selectedPartner?.sampleApproved) &&
-    leadNeededHours <= lead.confirmedAvailableHours &&
-    partnerNeededHours <= (selectedPartner?.confirmedAvailableHours ?? 0);
-
-  let sharedCapacityReason = "Onaylı atölye seçilmedi.";
-  if (selectedPartner) {
-    if (!order.subcontractingAllowed) {
-      sharedCapacityReason = "İhale/RFQ şartnamesi dış üretime izin vermiyor.";
-    } else if (!selectedPartner.sampleApproved) {
-      sharedCapacityReason = `${selectedPartner.alias} ilk parça numune onayına sahip değil — kalite riski nedeniyle elendi.`;
-    } else if (partnerNeededHours > selectedPartner.confirmedAvailableHours) {
-      sharedCapacityReason = `Seçilen atölyenin teyitli saati (${selectedPartner.confirmedAvailableHours} s) istenen ${partnerNeededHours} saat için yetersiz.`;
-    } else if (leadNeededHours > lead.confirmedAvailableHours) {
-      sharedCapacityReason = `Ana üretici payı (${leadNeededHours} s) mevcut ${lead.confirmedAvailableHours} saati aşıyor.`;
-    } else {
-      sharedCapacityReason = `A (${leadUnits} adet / ${leadNeededHours}s) + ${selectedPartner.alias.split("—")[0].trim()} (${partnerUnits} adet / ${partnerNeededHours}s) toplam ${totalRequiredHours}s ihtiyacı karşılıyor.`;
-    }
-  }
+  const blockers: string[] = [];
+  if (!selectedPartner || !partnerUnits) blockers.push("Fason atölye veya miktar seçilmedi.");
+  if (order.subcontractingAllowed !== true)
+    blockers.push(order.subcontractingAllowed === false ? "Dış üretim yasak." : "Dış üretim izni belirsiz.");
+  if (leadIssue) blockers.push("Ana üretici: " + leadIssue);
+  if (partnerIssue) blockers.push(partnerIssue);
+  if (partnerNeededHours > partnerHours) blockers.push(`Atölyede ${partnerHours} geçerli saat var, ${partnerNeededHours} saat gerekli.`);
+  if (leadNeededHours > available) blockers.push(`Ana üreticide ${available} geçerli saat var, ${leadNeededHours} saat gerekli.`);
+  const sharedCapacityOk = blockers.length === 0;
+  const sharedCapacityReason = blockers.join(" ") || `${totalRequiredHours} saat karşılanıyor.`;
 
   const sharedBaseCost = leadUnits * lead.internalProcessingCostTry;
   const sharedSubCost = selectedPartner
     ? partnerUnits * selectedPartner.unitProcessingCostTry
-    : soloExtraCost;
-  const sharedCoordCost = selectedPartner
+    : 0;
+  const sharedCoordCost = partnerUnits && selectedPartner
     ? selectedPartner.coordinationLogisticsCostTry
-    : soloCoordCost;
+    : 0;
   const sharedDirectCost = materialWithShock + sharedBaseCost + sharedSubCost + sharedCoordCost;
   const sharedContributionBeforeFinance = order.totalRevenueTry - sharedDirectCost;
 
@@ -297,57 +287,36 @@ export function evaluateOrderDecision(
     timeline: sharedSim.timeline,
   };
 
+  if ([soloPlan, sharedPlan].some(p => Object.values(p).some(value =>
+    typeof value === "number" && (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER))))
+    throw new RangeError("Hesaplama sınırı aşıldı.");
+
   // Karar motoru
   const unverifiedCriticalCount = order.extractedClauses.filter(
     (c) => c.severity === "critical" && !c.verifiedByHuman
   ).length;
 
-  const reasons: string[] = [];
-  const negotiationSuggestions: string[] = [];
-  let status: DecisionReport["status"] = "ACCEPT";
-  let headline = "Koşullu Kabul: Onaylı atölye ve mevcut avansla limit içinde kalıyor.";
-
-  if (!sharedPlan.feasibleCapacity) {
-    status = "REJECT";
-    headline = "DUR / REDDET: Teyitli kapasite veya numune onayı sağlanmıyor.";
-    reasons.push(sharedPlan.capacityReason);
-  } else if (sharedPlan.netContributionAfterFinanceAndShockTry <= 0) {
-    status = "REJECT";
-    headline = "REDDET: Stres koşullarında sipariş net zarar üretiyor.";
-    reasons.push(
-      `Finansman ve risk şokları sonrası net sonuç ${sharedPlan.netContributionAfterFinanceAndShockTry.toLocaleString("tr-TR")} TL.`
-    );
-    if (sharedPlan.exceedsCashLimit) {
-      reasons.push(
-        `Tepe nakit ihtiyacı (${sharedPlan.peakCashNeedWithAdvanceTry.toLocaleString("tr-TR")} TL), ${lead.cashLimitTry.toLocaleString("tr-TR")} TL nakit limitini aşıyor.`
-      );
-    }
-    negotiationSuggestions.push("Birim teklif fiyatını revize etmeden veya tahsilat vadesini kısaltmadan siparişi reddedin.");
-  } else if (sharedPlan.exceedsCashLimit) {
-    status = "NEGOTIATE_ADVANCE";
-    headline = `AVANS İSTE: Tek başına limit (${(lead.cashLimitTry / 1_000_000).toFixed(1)}M TL) aşılıyor.`;
-    reasons.push(
-      `Mevcut %${input.advancePercent} avans ile tepe nakit ihtiyacı ${(sharedPlan.peakCashNeedWithAdvanceTry / 1_000_000).toFixed(2)}M TL oluyor.`
-    );
-    negotiationSuggestions.push(
-      `Siparişi kabul etmek için en az ${sharedPlan.minimumRequiredAdvanceTry.toLocaleString("tr-TR")} TL (%${sharedPlan.minimumRequiredAdvancePercent}) başlangıç avansı veya tedarikçi vadesi şart.`
-    );
-  } else {
-    reasons.push(
-      `Ortak üretim ile finansman öncesi katkı ${(sharedPlan.contributionBeforeFinanceTry / 1_000_000).toFixed(2)}M TL (tekli plana göre +${((sharedPlan.contributionBeforeFinanceTry - soloPlan.contributionBeforeFinanceTry) / 1000).toLocaleString("tr-TR")} bin TL avantaj).`
-    );
-    reasons.push(
-      `Tepe nakit açığı ${(sharedPlan.peakCashNeedWithAdvanceTry / 1_000_000).toFixed(2)}M TL — ${(lead.cashLimitTry / 1_000_000).toFixed(1)}M TL limitin içinde.`
-    );
-    if (unverifiedCriticalCount > 0) {
-      negotiationSuggestions.push(
-        `Dikkat: Şartnamede henüz insan onayı bekleyen ${unverifiedCriticalCount} kritik madde var — imzadan önce doğrulayın.`
-      );
-    }
-  }
+  const options = [soloPlan, sharedPlan].filter(p => p.feasibleCapacity);
+  const viable = options.filter(p => p.netContributionAfterFinanceAndShockTry > 0);
+  const funded = viable.filter(p => !p.exceedsCashLimit);
+  const pool = funded.length ? funded : viable.length ? viable : options;
+  const plan = pool.sort((a, b) =>
+    b.netContributionAfterFinanceAndShockTry - a.netContributionAfterFinanceAndShockTry
+  )[0] ?? (selectedPartner && partnerUnits ? sharedPlan : soloPlan);
+  const status = !viable.length ? "REJECT" : !funded.length ? "NEGOTIATE_ADVANCE" : "ACCEPT";
+  const pending = order.extractedClauses.filter(c => c.severity === "critical" && !c.verifiedByHuman).map(c => c.label);
+  if (order.channel === "public_tender") pending.push("İhale koşulları için uzman incelemesi");
+  const operationallyReady = status === "ACCEPT" && pending.length === 0;
+  const headline = !plan.feasibleCapacity ? plan.capacityReason
+    : status === "REJECT" ? "Net katkı pozitif değil. Fiyatı veya vadeyi yeniden görüşün."
+    : status === "NEGOTIATE_ADVANCE" ? "Nakit limiti aşılıyor. Avansı artırın veya ek limit görüşün."
+    : pending.length ? "Ekonomik olarak uygun. İmzadan önce açık maddeleri doğrulayın."
+    : "Ekonomik ve operasyonel kontroller sağlandı.";
+  const reasons = [soloPlan.capacityReason, sharedPlan.capacityReason];
+  const negotiationSuggestions = [headline, ...pending];
 
   // Sürdürülebilirlik ve Lojistik metrikleri
-  const partnerConfirmedHours = selectedPartner?.confirmedAvailableHours ?? 0;
+  const partnerConfirmedHours = plan === sharedPlan && sharedCapacityOk ? partnerHours : 0;
   const capacityUtilizationPercent =
     partnerConfirmedHours > 0
       ? Number(((partnerNeededHours / partnerConfirmedHours) * 100).toFixed(1))
@@ -364,7 +333,7 @@ export function evaluateOrderDecision(
   );
 
   return {
-    status,
+    status, plan, pending, operationallyReady,
     headline,
     reasons,
     negotiationSuggestions,

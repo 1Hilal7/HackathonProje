@@ -84,3 +84,64 @@ test("Numune onayı olmayan Firma C seçildiğinde kalite riski nedeniyle REDDET
   assert.equal(report.status, "REJECT");
   assert.equal(report.sharedPlan.feasibleCapacity, false);
 });
+
+const scenario = {
+  advancePercent: 25, subcontractorUnits: 400, annualInterestRatePercent: 48,
+  materialCostShockPercent: 0, collectionDelayDays: 0, deliveryDelayDays: 0,
+  fxOpenExposureEur: 0, fxShockTryPerEur: 0, selectedPartnerId: firmB.id,
+};
+
+test("Tek üretici yeterliyse ortağa ihtiyaç yok", () => {
+  const small = { ...order, quantity: 500, totalRevenueTry: 6000000, materialCostTotalTry: 2500000 };
+  const result = evaluateOrderDecision(small, firmA, null, { ...scenario, selectedPartnerId: null });
+  assert.equal(result.plan, result.soloPlan);
+  assert.equal(result.status, "ACCEPT");
+  assert.equal(result.sharedPlan.incrementalProcessingCostTry, 0);
+  assert.equal(result.sharedPlan.feasibleCapacity, false);
+});
+
+test("Ortak yokken ek vardiya teyitsiz", () => {
+  assert.equal(evaluateOrderDecision(order, firmA, null, scenario).status, "REJECT");
+});
+
+test("Süresi biten vardiya ve farklı revizyon elenir", () => {
+  for (const partner of [{ ...firmB, capacityExpiry: "2026-01-01" }, { ...firmB, sampleRevision: "B" }]) {
+    assert.equal(evaluateOrderDecision(order, firmA, partner, scenario).status, "REJECT");
+  }
+});
+
+test("Kritik koşul ekonomiden ayrı izlenir", () => {
+  assert.equal(evaluateOrderDecision(order, firmA, firmB, scenario).operationallyReady, false);
+  const verified = order.extractedClauses.map(c => ({ ...c, verifiedByHuman: true }));
+  assert.equal(evaluateOrderDecision({ ...order, extractedClauses: verified }, firmA, firmB, scenario).operationallyReady, true);
+});
+
+test("İzin eksik veya yasak", () => {
+  for (const subcontractingAllowed of [false, null]) {
+    assert.equal(evaluateOrderDecision({ ...order, subcontractingAllowed }, firmA, firmB, scenario).status, "REJECT");
+  }
+});
+
+test("Yeni tutar, kısa teslim, vade ve kur maliyeti", () => {
+  const changed = { ...order, deliveryDays: 12, paymentAfterAcceptanceDays: 6, unitPriceTry: 13000, totalRevenueTry: 13000000 };
+  const result = evaluateOrderDecision(changed, firmA, firmB, { ...scenario, fxOpenExposureEur: 20000, fxShockTryPerEur: 5 });
+  assert.deepEqual(result.plan.timeline.map(p => p.day), [0, 6, 12, 18]);
+  assert.equal(result.plan.advanceAmountTry, 3250000);
+  assert.equal(result.plan.fxShockCostTry, 100000);
+  assert.equal(result.plan.netContributionAfterFinanceAndShockTry, 2400000 - result.plan.financingCostTry);
+});
+
+test("Tutarsız ve geçersiz değerler reddedilir", () => {
+  for (const patch of [{ quantity: 0 }, { unitPriceTry: 1 }, { hoursPerUnit: NaN }, { deliveryDays: -1 }]) {
+    assert.throws(() => evaluateOrderDecision({ ...order, ...patch }, firmA, firmB, scenario), RangeError);
+  }
+  assert.throws(() => evaluateOrderDecision(order, firmA, firmB, { ...scenario, advancePercent: NaN }), RangeError);
+});
+
+test("Yerel ortak için güncel kapasite ve siparişe özgü teknik onay aranır", () => {
+  const local = { ...firmB, localProfile: true, capacityExpiry: "2099-01-01" };
+  assert.equal(evaluateOrderDecision(order, firmA, local, scenario).sharedPlan.feasibleCapacity, false);
+  const checked = { ...order, technicalApprovals: [local.id] };
+  assert.equal(evaluateOrderDecision(checked, firmA, local, scenario).sharedPlan.feasibleCapacity, true);
+  assert.equal(evaluateOrderDecision(checked, firmA, { ...local, capacityExpiry: "2000-01-01" }, scenario).sharedPlan.feasibleCapacity, false);
+});

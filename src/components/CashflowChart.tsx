@@ -1,15 +1,8 @@
 "use client";
 
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { useId } from "react";
+import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { formatMoney, formatNumber } from "./decisionPresentation";
 import type { CashTimelinePoint } from "@/types/domain";
 
 interface CashflowChartProps {
@@ -18,148 +11,65 @@ interface CashflowChartProps {
   exceedsLimit: boolean;
 }
 
-interface CustomTooltipProps {
-  active?: boolean;
-  payload?: Array<{
-    value: number;
-    payload: {
-      name: string;
-      fullLabel: string;
-      bakiyeM: number;
-      limitM: number;
-      deltaTry: number;
-    };
-  }>;
+interface ChartPoint extends CashTimelinePoint {
+  balanceMillions: number;
 }
 
-function CustomTooltip({ active, payload }: CustomTooltipProps) {
-  if (!active || !payload || !payload.length) return null;
-  const item = payload[0].payload;
-  const isBreach = item.bakiyeM < item.limitM;
-
+function CashTooltip({ active, payload }: { active?: boolean; payload?: { payload: ChartPoint }[] }) {
+  const point = active ? payload?.[0]?.payload : undefined;
+  if (!point) return null;
   return (
-    <div className="rounded-xl border border-slate-200/80 bg-white/95 p-3 shadow-xl backdrop-blur-md dark:border-white/10 dark:bg-obsidian-800/95">
-      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-        {item.fullLabel}
-      </p>
-      <div className="mt-1.5 flex items-baseline gap-2">
-        <span
-          className={`font-mono text-base font-bold tabular-nums ${
-            isBreach
-              ? "text-red-600 dark:text-red-400"
-              : item.bakiyeM >= 0
-                ? "text-emerald-600 dark:text-emerald-400"
-                : "text-slate-900 dark:text-white"
-          }`}
-        >
-          {item.bakiyeM > 0 ? `+${item.bakiyeM.toFixed(2)}` : item.bakiyeM.toFixed(2)}M ₺
-        </span>
-        <span className="text-[11px] text-slate-500 dark:text-slate-400">kümülatif</span>
-      </div>
-      <div className="mt-1.5 flex items-center justify-between gap-4 border-t border-slate-100 pt-1.5 text-[11px] dark:border-white/10">
-        <span className="text-slate-500 dark:text-slate-400">Limit tamponu:</span>
-        <span
-          className={`font-mono font-semibold tabular-nums ${
-            isBreach ? "text-red-500" : "text-emerald-500"
-          }`}
-        >
-          {(item.bakiyeM - item.limitM).toFixed(2)}M ₺
-        </span>
-      </div>
+    <div className="chart-tooltip">
+      <strong>{point.label}</strong>
+      <span>Bakiye <b>{formatMoney(point.cumulativeBalanceTry)}</b></span>
+      <span>Hareket <b>{formatMoney(point.cashDeltaTry)}</b></span>
+      <span>Limit farkı <b>{formatMoney(point.cumulativeBalanceTry - point.limitTry)}</b></span>
     </div>
   );
 }
 
-export function CashflowChart({
-  timeline,
-  limitTry,
-  exceedsLimit,
-}: CashflowChartProps) {
-  const limitM = Number((-limitTry / 1_000_000).toFixed(2));
-  const data = timeline.map((pt) => ({
-    name: `G${pt.day}`,
-    fullLabel: pt.label,
-    bakiyeM: Number((pt.cumulativeBalanceTry / 1_000_000).toFixed(2)),
-    limitM,
-    deltaTry: pt.cashDeltaTry,
+export function CashflowChart({ timeline, limitTry, exceedsLimit }: CashflowChartProps) {
+  const gradientId = `cash-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const limit = -limitTry / 1_000_000;
+  const data: ChartPoint[] = timeline.map((point) => ({
+    ...point, balanceMillions: point.cumulativeBalanceTry / 1_000_000,
   }));
-
-  const minVal = Math.min(...data.map((d) => d.bakiyeM), limitM - 1.5);
-  const maxVal = Math.max(...data.map((d) => d.bakiyeM), 2);
-  const strokeColor = exceedsLimit ? "#ef4444" : "#10b981";
-  const gradientId = exceedsLimit ? "cashFillRed" : "cashFillEmerald";
+  const low = Math.floor(Math.min(limit - 1, ...data.map((point) => point.balanceMillions)));
+  const high = Math.ceil(Math.max(2, ...data.map((point) => point.balanceMillions)));
+  const days = Array.from(new Set(data.map((point) => point.day)));
+  const color = exceedsLimit ? "var(--danger-chart)" : "var(--chart)";
 
   return (
-    <div className="h-[270px] w-full">
-      <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{ top: 14, right: 16, left: -6, bottom: 4 }}>
-          <defs>
-            <linearGradient id="cashFillEmerald" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#10b981" stopOpacity={0.32} />
-              <stop offset="95%" stopColor="#10b981" stopOpacity={0.01} />
-            </linearGradient>
-            <linearGradient id="cashFillRed" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#ef4444" stopOpacity={0.32} />
-              <stop offset="95%" stopColor="#ef4444" stopOpacity={0.02} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid
-            strokeDasharray="3 4"
-            vertical={false}
-            stroke="rgba(148, 163, 184, 0.14)"
-          />
-          <XAxis
-            dataKey="name"
-            axisLine={false}
-            tickLine={false}
-            tick={{ fontSize: 11, fill: "#94a3b8", fontFamily: "var(--font-jetbrains)" }}
-            dy={6}
-          />
-          <YAxis
-            domain={[Math.floor(minVal), Math.ceil(maxVal)]}
-            axisLine={false}
-            tickLine={false}
-            tickFormatter={(v) => `${v}M`}
-            tick={{ fontSize: 11, fill: "#94a3b8", fontFamily: "var(--font-jetbrains)" }}
-            width={48}
-          />
-          <Tooltip content={<CustomTooltip />} />
-          <ReferenceLine y={0} stroke="rgba(148, 163, 184, 0.35)" strokeDasharray="2 3" />
-          <ReferenceLine
-            y={limitM}
-            stroke="#ef4444"
-            strokeWidth={1.75}
-            strokeDasharray="6 4"
-            label={{
-              value: `LİMİT ${limitM.toFixed(1)}M ₺`,
-              position: "insideTopRight",
-              fill: "#f87171",
-              fontSize: 10,
-              fontWeight: 700,
-              fontFamily: "var(--font-jetbrains)",
-            }}
-          />
-          <Area
-            type="monotone"
-            dataKey="bakiyeM"
-            stroke={strokeColor}
-            strokeWidth={2.75}
-            fill={`url(#${gradientId})`}
-            dot={{
-              r: 4,
-              strokeWidth: 2,
-              fill: "#0b0e13",
-              stroke: strokeColor,
-            }}
-            activeDot={{
-              r: 6,
-              strokeWidth: 2,
-              fill: strokeColor,
-              stroke: "#ffffff",
-            }}
-          />
-        </AreaChart>
-      </ResponsiveContainer>
-    </div>
+    <figure>
+      <div className="cashflow-plot">
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+          <AreaChart accessibilityLayer data={data} margin={{ top: 12, right: 32, left: 0, bottom: 0 }}>
+            <defs>
+              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={color} stopOpacity={0.19} />
+                <stop offset="100%" stopColor={color} stopOpacity={0.035} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid vertical={false} stroke="var(--line)" />
+            <XAxis dataKey="day" type="number" domain={["dataMin", "dataMax"]} ticks={days}
+              tickFormatter={(day) => `Gün ${day}`} tickLine={false} axisLine={false}
+              tick={{ fontSize: 11, fill: "var(--muted)" }} tickMargin={9} />
+            <YAxis domain={[low, high]} tickCount={6} tickLine={false} axisLine={false} width={37}
+              tickFormatter={formatNumber} tick={{ fontSize: 11, fill: "var(--muted)" }} />
+            <Tooltip content={<CashTooltip />} />
+            <ReferenceLine y={0} stroke="var(--muted)" strokeOpacity={0.35} />
+            <ReferenceLine y={limit} stroke="var(--danger-chart)" strokeWidth={1.5} strokeDasharray="5 4" />
+            <Area type="stepAfter" dataKey="balanceMillions" baseValue={0} stroke={color} strokeWidth={2.3}
+              fill={`url(#${gradientId})`} isAnimationActive={false}
+              dot={{ r: 3.5, fill: "var(--surface)", stroke: color, strokeWidth: 2 }}
+              activeDot={{ r: 5, fill: color, stroke: "var(--surface)", strokeWidth: 2 }} />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+      <figcaption className="sr-only">
+        {timeline.map((point) => `${point.label}: ${formatMoney(point.cumulativeBalanceTry)}`).join(". ")}.
+        Nakit limiti {formatMoney(limitTry)}.
+      </figcaption>
+    </figure>
   );
 }
